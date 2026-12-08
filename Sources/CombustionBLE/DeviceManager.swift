@@ -387,6 +387,21 @@ open class DeviceManager : DeviceManagerProtocol, ObservableObject {
         return !nodesConnectedToDevice.isEmpty
     }
     
+    /// Connected nodes that can relay a request to `node` when it isn't connected itself.
+    ///
+    /// Nodes list the devices they can reach by accessory serial number, while a node discovered
+    /// over BLE is identified by its BLE UUID. Match on every identity the target has, so an
+    /// Engine reachable only through a gauge still gets its commands relayed.
+    private func getRelayNodes(for node: MeatNetNode) -> [MeatNetNode] {
+        let identifiers = [node.uniqueIdentifier, node.accessory?.serialNumberString, node.serialNumberString]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+        var seen = Set<String>()
+        return identifiers
+            .flatMap { getNodesConnectedToDevice(identifier: $0) }
+            .filter { $0 !== node && seen.insert($0.uniqueIdentifier).inserted }
+    }
+
     private func getNodesConnectedToDevice(identifier: String) -> [MeatNetNode] {
         var nodesWithDevice: [MeatNetNode] = []
         
@@ -1435,7 +1450,7 @@ open class DeviceManager : DeviceManagerProtocol, ObservableObject {
                 BleManager.shared.sendRequestToNodes([device], request: request)
             }
             else {
-                let nodesConnectedToDevice = self.getNodesConnectedToDevice(identifier: device.uniqueIdentifier)
+                let nodesConnectedToDevice = self.getRelayNodes(for: device)
                 BleManager.shared.sendRequestToNodes(nodesConnectedToDevice, request: request)
             }
         },

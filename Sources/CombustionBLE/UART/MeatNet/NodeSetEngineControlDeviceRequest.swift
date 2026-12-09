@@ -99,6 +99,17 @@ class NodeSetEngineControlDeviceRequest: NodeRequest {
 }
 
 extension NodeSetEngineControlDeviceRequest: DeviceStatusConfirmingRequest {
+    private var isClearingControlDevice: Bool {
+        switch controlDeviceType {
+        case .probe:
+            return probeSerialNumber == 0
+        case .gauge:
+            return gaugeSerialNumber?.isEmpty ?? true
+        default:
+            return false
+        }
+    }
+
     var confirmationSerialNumber: String {
         serialNumber
     }
@@ -106,6 +117,12 @@ extension NodeSetEngineControlDeviceRequest: DeviceStatusConfirmingRequest {
     func isConfirmed(by status: DeviceStatus) -> Bool {
         guard let status = status as? EngineStatus else {
             return false
+        }
+
+        // Clearing the control device (probe 0 or an empty gauge serial) leaves the Engine
+        // reporting no control device at all, rather than an empty one of the requested type.
+        if isClearingControlDevice {
+            return status.controlDeviceType != .probe && status.controlDeviceType != .gauge
         }
 
         guard status.controlDeviceType == controlDeviceType else {

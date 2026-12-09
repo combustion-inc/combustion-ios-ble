@@ -127,6 +127,11 @@ open class DeviceManager : DeviceManagerProtocol, ObservableObject {
     /// Handler for messages from Probe
     private let commandCoordinator = CommandCoordinator()
 
+    /// Pending set-control-device command per Engine serial number. A newer command replaces it,
+    /// so retries of an older attach or detach can't undo the newer change.
+    private var engineControlCommands: [String: CommandHandle] = [:]
+    private let engineControlCommandsLock = NSLock()
+
     /// Successful page responses waiting for their command completion callbacks.
     /// Entries are published atomically on a node; opt-in progress callbacks receive validated prefixes.
     private let linkingTableResponseLock = NSLock()
@@ -1069,7 +1074,8 @@ open class DeviceManager : DeviceManagerProtocol, ObservableObject {
             return nil
         }
 
-        return sendNodeRequestWithCommandHandler(device, request: request, completionHandler: completionHandler)
+        return sendEngineControlRequest(device, engineSerialNumber: serialNumberString,
+                                        request: request, completionHandler: completionHandler)
         
     }
 
@@ -1104,7 +1110,8 @@ open class DeviceManager : DeviceManagerProtocol, ObservableObject {
             return nil
         }
 
-        return sendNodeRequestWithCommandHandler(device, request: request, completionHandler: completionHandler)
+        return sendEngineControlRequest(device, engineSerialNumber: serialNumberString,
+                                        request: request, completionHandler: completionHandler)
     }
 
     /// Sends a request to set an engine's target temperature.
@@ -1438,6 +1445,24 @@ open class DeviceManager : DeviceManagerProtocol, ObservableObject {
     }
 
     @discardableResult
+    /// Sends a set-control-device request, cancelling any earlier one still pending for the Engine.
+    private func sendEngineControlRequest(_ device: MeatNetNode,
+                                          engineSerialNumber: String,
+                                          request: NodeRequest,
+                                          completionHandler: @escaping CommandCompletionHandler) -> CommandHandle {
+        engineControlCommandsLock.lock()
+        let previous = engineControlCommands.removeValue(forKey: engineSerialNumber)
+        engineControlCommandsLock.unlock()
+        previous?.cancel()
+
+        let handle = sendNodeRequestWithCommandHandler(device, request: request, completionHandler: completionHandler)
+
+        engineControlCommandsLock.lock()
+        engineControlCommands[engineSerialNumber] = handle
+        engineControlCommandsLock.unlock()
+        return handle
+    }
+
     private func sendNodeRequestWithCommandHandler(_ device: MeatNetNode,
                                                    request: NodeRequest,
                                                    completionHandler: @escaping CommandCompletionHandler) -> CommandHandle {

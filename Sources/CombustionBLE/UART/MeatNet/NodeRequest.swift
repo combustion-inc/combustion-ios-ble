@@ -94,6 +94,11 @@ open class NodeRequest : NodeUARTMessage {
 
 extension NodeRequest {
     
+    /// Preserve the validated payload and rebuild the wire header, including the ID and CRC.
+    func makeRetry() -> NodeRequest {
+        NodeRequest(outgoingPayload: data.suffix(payloadLength), type: messageType)
+    }
+
     static func requestFromData(_ data : Data) -> NodeRequest? {
         // Sync bytes
         let syncBytes = data.subdata(in: 0..<2)

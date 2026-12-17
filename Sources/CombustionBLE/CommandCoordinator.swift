@@ -90,17 +90,19 @@ public final class CommandCoordinator {
     private final class NodeCommandOperation {
         let key: NodeCommandKey
         let request: NodeRequest
-        let send: SendAction
+        let send: (NodeRequest) -> Void
+        var attemptIDs: Set<UInt32>
         let completion: CommandCompletionHandler
         let timeSent: Date
         var nextRetryTime: Date
 
         init(request: NodeRequest,
-             send: @escaping SendAction,
+             send: @escaping (NodeRequest) -> Void,
              completion: @escaping CommandCompletionHandler,
              timeSent: Date) {
             self.key = NodeCommandKey(messageType: request.messageType, requestId: request.requestId)
             self.request = request
+            self.attemptIDs = [request.requestId]
             self.send = send
             self.completion = completion
             self.timeSent = timeSent
@@ -168,7 +170,8 @@ public final class CommandCoordinator {
         let completion: ReadOverTemperatureCompletionHandler
     }
 
-    /// Fixed MeatNet node commands keyed by the node response type and request ID.
+    /// Fixed MeatNet commands retain their first request key for cancellation and status confirmation.
+    /// Responses can match any attempt of the same command.
     ///
     /// These are used for commands whose target is a node/accessory route rather
     /// than a probe command that can switch between direct and MeatNet transports.
@@ -265,11 +268,11 @@ public final class CommandCoordinator {
     ///
     /// - Parameters:
     ///   - request: Node request being sent.
-    ///   - send: Closure that writes the node request.
+    ///   - send: Writes the supplied attempt, which has a fresh ID on every retry.
     ///   - completionHandler: Called when the command succeeds, fails, times out, or is cancelled.
     @discardableResult
     func addNodeCommandHandler(request: NodeRequest,
-                               send: @escaping SendAction,
+                               send: @escaping (NodeRequest) -> Void,
                                completionHandler: @escaping CommandCompletionHandler) -> CommandHandle {
         let operation = NodeCommandOperation(request: request,
                                              send: send,
@@ -279,7 +282,7 @@ public final class CommandCoordinator {
             nodeCommandOperations[operation.key] = operation
         }
 
-        send()
+        send(request)
         return NodeCommandHandle(commandCoordinator: self, key: operation.key)
     }
 
@@ -327,10 +330,17 @@ public final class CommandCoordinator {
     }
 
     /// Completes a pending fixed node or routed command from a MeatNet node response.
-    func callNodeCommandHandler(response: NodeResponse) {
-        let key = NodeCommandKey(messageType: response.messageType, requestId: response.requestId)
-        if let action = completeNodeCommand(key: key, result: response.success ? .success : .failure) {
-            action.completion(action.result)
+    /// Page reads use the original request ID to retrieve the winning response before completion.
+    func callNodeCommandHandler(response: NodeResponse, onMatch: (_ originalRequestID: UInt32) -> Void = { _ in }) {
+        let matched = queue.sync { () -> NodeCommandOperation? in
+            guard let operation = nodeCommandOperations.values.first(where: {
+                $0.key.messageType == response.messageType && $0.attemptIDs.contains(response.requestId)
+            }) else { return nil }
+            return nodeCommandOperations.removeValue(forKey: operation.key)
+        }
+        if let matched {
+            onMatch(matched.key.requestId)
+            matched.completion(response.success ? .success : .failure)
         } else if let action = completeRoutedCommand(attemptKey: .node(messageType: response.messageType,
                                                                        requestId: response.requestId),
                                                      result: response.success ? .success : .failure) {
@@ -397,9 +407,25 @@ public final class CommandCoordinator {
             }
 
             if now >= operation.nextRetryTime {
-                commandRetries.append(operation.send)
+                let key = operation.key
+                commandRetries.append { [weak self] in self?.retryNodeCommand(key: key) }
                 operation.nextRetryTime = operation.nextRetryTime.addingTimeInterval(Constants.commandRetryIntervalSeconds)
             }
+        }
+    }
+
+    private func retryNodeCommand(key: NodeCommandKey) {
+        let attempt = queue.sync { () -> (NodeCommandOperation, NodeRequest)? in
+            guard let operation = nodeCommandOperations[key] else { return nil }
+            // Register before writing so even an immediate response can finish the command.
+            var request = operation.request.makeRetry()
+            while !operation.attemptIDs.insert(request.requestId).inserted {
+                request = operation.request.makeRetry()
+            }
+            return (operation, request)
+        }
+        if let (operation, request) = attempt {
+            operation.send(request)
         }
     }
 

@@ -557,7 +557,7 @@ open class DeviceManager : DeviceManagerProtocol, ObservableObject {
         let serialNumber = gauge.serialNumberString
         let request = NodeSetGaugeIDRequest(serialNumber: serialNumber, id: id)
         return commandCoordinator.addNodeCommandHandler(request: request,
-                                                        send: { [weak self, weak gauge] in
+                                                        send: { [weak self, weak gauge] request in
             guard let self, let gauge else { return }
             // Resolve the route on every attempt, including gauges discovered only through MeatNet.
             if let node = gauge.parent as? MeatNetNode,
@@ -1409,10 +1409,10 @@ open class DeviceManager : DeviceManagerProtocol, ObservableObject {
         linkingTableResponseLock.unlock()
     }
 
-    private func storeLinkingTableResponse(_ response: NodeLinkingTablePageResponse) {
+    private func storeLinkingTableResponse(_ response: NodeLinkingTablePageResponse, originalRequestID: UInt32) {
         linkingTableResponseLock.lock()
-        if pendingLinkingTableRequestIds.contains(response.requestId) {
-            linkingTablePageResponses[response.requestId] = response
+        if pendingLinkingTableRequestIds.contains(originalRequestID) {
+            linkingTablePageResponses[originalRequestID] = response
         }
         linkingTableResponseLock.unlock()
     }
@@ -1442,7 +1442,7 @@ open class DeviceManager : DeviceManagerProtocol, ObservableObject {
                                                    request: NodeRequest,
                                                    completionHandler: @escaping CommandCompletionHandler) -> CommandHandle {
         return commandCoordinator.addNodeCommandHandler(request: request,
-                                                     send: { [weak self, weak device] in
+                                                     send: { [weak self, weak device] request in
             guard let self,
                   let device else { return }
 
@@ -2009,11 +2009,11 @@ extension DeviceManager : BleManagerDelegate {
         case .linkDevice, .unlinkDevice, .setProximityLinking:
             commandCoordinator.callNodeCommandHandler(response: response)
         case .readLinkedDevices, .readUnlinkedDevices:
-            if let linkingTableResponse = response as? NodeLinkingTablePageResponse,
-               linkingTableResponse.success {
-                storeLinkingTableResponse(linkingTableResponse)
+            commandCoordinator.callNodeCommandHandler(response: response) { originalRequestID in
+                if let page = response as? NodeLinkingTablePageResponse, page.success {
+                    storeLinkingTableResponse(page, originalRequestID: originalRequestID)
+                }
             }
-            commandCoordinator.callNodeCommandHandler(response: response)
         case .readProximityLinking:
             if let proximityResponse = response as? NodeReadProximityLinkingResponse,
                proximityResponse.success,
